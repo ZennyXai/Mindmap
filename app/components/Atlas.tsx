@@ -25,6 +25,8 @@ import {
 import { CITY_ICON } from "./icons";
 
 const KMIN = 0.06, KMAX = 2.8, K_FOCUS = 1.5;
+const KMIN_NARROW = 0.034; // 手机竖屏更窄，允许缩得更小才能一屏看到全图
+const DETAIL_K = 0.26, DETAIL_K_NARROW = 0.12; // 城市浮现的缩放阈值（窄屏更早显示城市）
 const CARD_RESERVE = 250; // 底部信息卡占用的高度，进城/路线时为它让位
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
@@ -159,6 +161,9 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
   const vpRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState({ cx: 0, cy: 0, k: 0.4 });
+  // 手势锚定需要读“最新”视图（事件处理器闭包里的 view 可能落后一帧）
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const [active, setActive] = useState<string | null>(null);
   const [tour, setTour] = useState<Tour | null>(null);
   const [tourPath, setTourPath] = useState<string[]>([]); // 无限钻取的面包屑历史
@@ -257,8 +262,25 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
   }, [newsOpen, feed]);
   const ready = size.w > 0;
 
+  /* ---- 视口自适应：手机竖屏（窄视口）放宽最小缩放、更早显示城市、底卡预留改按比例 ---- */
+  const narrow = size.w > 0 && size.w < 768;
+  const kMin = narrow ? KMIN_NARROW : KMIN;
+  const kMinRef = useRef(kMin);
+  kMinRef.current = kMin;
+  const detailK = narrow ? DETAIL_K_NARROW : DETAIL_K;
+  const cardReserve = narrow && size.h ? Math.round(size.h * 0.4) : CARD_RESERVE;
+
   const originColRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean } | null>(null);
+  /* ---- 手势：单指（鼠标/手指）拖拽平移，双指捏合缩放——手机、触屏 PC、触控板通用 ---- */
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{
+    cx: number; cy: number; k: number; // 锚点时刻的视图
+    mx: number; my: number;            // 锚点：指针中点（相对视口）
+    d0: number;                        // 锚点：双指间距（单指为 0）
+    slop: number;                      // 判定“动过”的容差——手指抖动比鼠标大
+    moved: boolean;                    // 是否发生过实际移动（区分点击）
+    pinched: boolean;                  // 本次手势是否出现过双指
+  } | null>(null);
   const gestureMoved = useRef(false);
   const onBackground = useRef(false);
 
@@ -272,14 +294,16 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
     return valueChain(tour.productId);
   }, [tour]);
 
-  // 价值链打开/切根后，把「当前」这一列滚到水平中央（长链时上下游都能往两侧看）
+  // 价值链打开/切根后，把「当前」这一列滚到中央（桌面横向居中；手机纵向居中）
   useEffect(() => {
     if (!tour) return;
     const id = requestAnimationFrame(() =>
-      originColRef.current?.scrollIntoView({ inline: "center", block: "nearest" })
+      originColRef.current?.scrollIntoView(
+        narrow ? { block: "center" } : { inline: "center", block: "nearest" }
+      )
     );
     return () => cancelAnimationFrame(id);
-  }, [tour]);
+  }, [tour, narrow]);
 
   const fitPoints = useCallback(
     (cityIds: string[], maxK = KMAX, pad = 480) => {
@@ -289,10 +313,10 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
       const minX = Math.min(...xs), maxX = Math.max(...xs);
       const minY = Math.min(...ys), maxY = Math.max(...ys);
       const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-      const k = clamp(Math.min(W / (maxX - minX + pad), H / (maxY - minY + pad)), KMIN, maxK);
+      const k = clamp(Math.min(W / (maxX - minX + pad), H / (maxY - minY + pad)), kMin, maxK);
       return { cx, cy, k };
     },
-    [size, pos]
+    [size, pos, kMin]
   );
 
   const fitAll = useCallback(() => fitPoints(ids, KMAX, 320), [fitPoints, ids]);
@@ -337,7 +361,9 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
     }
   }, [ready, fitAll, fitLayer, ids, pos, focusLayer]);
 
-  /* 滚轮缩放——但指针在信息卡上时放行，让卡片内部正常滚动 */
+  /* 滚轮/触控板缩放——但指针在信息卡上时放行，让卡片内部正常滚动。
+     触控板双指滑动、捏合(ctrlKey)给的是连续小增量，鼠标滚轮给的是大档位——
+     统一走指数曲线，双指缩放手感平滑、滚轮一格一格清晰。 */
   useEffect(() => {
     const el = vpRef.current;
     if (!el) return;
@@ -346,9 +372,13 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
       e.preventDefault();
       const r = el.getBoundingClientRect();
       const mx = e.clientX - r.left, my = e.clientY - r.top;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 33;        // 行模式 → 像素
+      else if (e.deltaMode === 2) dy *= 120;  // 页模式 → 像素
+      const f = Math.exp(-dy * (e.ctrlKey ? 0.0105 : 0.0022));
       setSmooth(false);
       setView((v) => {
-        const k2 = clamp(v.k * (e.deltaY < 0 ? 1.12 : 0.89), KMIN, KMAX);
+        const k2 = clamp(v.k * f, kMinRef.current, KMAX);
         const wx = v.cx + (mx - r.width / 2) / v.k;
         const wy = v.cy + (my - r.height / 2) / v.k;
         return { k: k2, cx: wx - (mx - r.width / 2) / k2, cy: wy - (my - r.height / 2) / k2 };
@@ -357,6 +387,27 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  /* 兜底：指针在视口外抬起/被系统取消、窗口失焦时，清掉残留指针，避免“幽灵手指”搞乱捏合 */
+  useEffect(() => {
+    const sweep = (e: PointerEvent) => {
+      if (pointers.current.delete(e.pointerId) && pointers.current.size === 0) {
+        gesture.current = null;
+      }
+    };
+    const clearAll = () => {
+      pointers.current.clear();
+      gesture.current = null;
+    };
+    window.addEventListener("pointerup", sweep);
+    window.addEventListener("pointercancel", sweep);
+    window.addEventListener("blur", clearAll);
+    return () => {
+      window.removeEventListener("pointerup", sweep);
+      window.removeEventListener("pointercancel", sweep);
+      window.removeEventListener("blur", clearAll);
+    };
   }, []);
 
   useEffect(() => {
@@ -372,41 +423,100 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
 
   const tx = size.w / 2 - view.k * view.cx;
   // 进城 / 路线时把焦点上移，给底部信息卡预留空间，避免盖住最下面的项目
-  const focalFrac = (active || tour) && size.h ? (size.h - CARD_RESERVE) / (2 * size.h) : 0.5;
+  const focalFrac = (active || tour) && size.h ? (size.h - cardReserve) / (2 * size.h) : 0.5;
   const ty = size.h * focalFrac - view.k * view.cy;
+
+  /** 以当前指针集合为基准重新锚定手势（指针增减时调用，避免视角跳变）。 */
+  const anchorGesture = (keep?: { moved: boolean; pinched: boolean; slop: number }) => {
+    const el = vpRef.current;
+    const pts = [...pointers.current.values()];
+    if (!el || pts.length === 0) {
+      gesture.current = null;
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const v = viewRef.current;
+    gesture.current = {
+      cx: v.cx, cy: v.cy, k: v.k,
+      mx: pts.reduce((s, p) => s + p.x, 0) / pts.length - r.left,
+      my: pts.reduce((s, p) => s + p.y, 0) / pts.length - r.top,
+      d0: pts.length >= 2 ? Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) : 0,
+      slop: keep?.slop ?? 3,
+      moved: keep?.moved ?? false,
+      pinched: (keep?.pinched ?? false) || pts.length >= 2,
+    };
+  };
 
   const onPointerDown = (e: React.PointerEvent) => {
     const t = e.target as HTMLElement;
-    onBackground.current = !t.closest(
-      ".city, .attraction, .tour-node, .tour-origin, .atlas-card, .atlas-top, .atlas-controls, .atlas-panel"
-    );
-    drag.current = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false };
+    // 浮层（卡片/抽屉/顶栏等）上的手势交给浮层自己（内部滚动、点击），不带动地图
+    if (t.closest(".atlas-card, .atlas-top, .atlas-controls, .atlas-panel, .atlas-news, .atlas-news-tab, .vchain")) {
+      return;
+    }
+    if (pointers.current.size === 0) {
+      onBackground.current = !t.closest(".city, .attraction, .tour-node, .tour-origin");
+      gestureMoved.current = false;
+    }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     setSmooth(false);
+    const g = gesture.current;
+    anchorGesture({
+      moved: g?.moved ?? false,
+      pinched: g?.pinched ?? false,
+      slop: Math.max(g?.slop ?? 0, e.pointerType === "touch" ? 9 : 3),
+    });
   };
   const onPointerMove = (e: React.PointerEvent) => {
-    const d = drag.current;
-    if (!d) return;
-    const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-    setView((v) => ({ ...v, cx: d.cx - dx / v.k, cy: d.cy - dy / v.k }));
+    const p = pointers.current.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    const g = gesture.current, el = vpRef.current;
+    if (!g || !el) return;
+    const r = el.getBoundingClientRect();
+    const pts = [...pointers.current.values()];
+    const mx = pts.reduce((s, q) => s + q.x, 0) / pts.length - r.left;
+    const my = pts.reduce((s, q) => s + q.y, 0) / pts.length - r.top;
+    if (Math.abs(mx - g.mx) + Math.abs(my - g.my) > g.slop) g.moved = true;
+    if (pts.length >= 2) {
+      // 双指：捏合缩放 + 中点平移——锚点世界坐标始终留在两指中点下
+      const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (Math.abs(d - g.d0) > 6) g.moved = true;
+      const k2 = clamp(g.k * (g.d0 > 0 ? d / g.d0 : 1), kMin, KMAX);
+      const wx = g.cx + (g.mx - r.width / 2) / g.k;
+      const wy = g.cy + (g.my - r.height / 2) / g.k;
+      setView({ k: k2, cx: wx - (mx - r.width / 2) / k2, cy: wy - (my - r.height / 2) / k2 });
+    } else {
+      setView((v) => ({ ...v, cx: g.cx - (mx - g.mx) / g.k, cy: g.cy - (my - g.my) / g.k }));
+    }
+    if (g.moved) setArrived(null);
   };
-  const onPointerUp = () => {
-    const d = drag.current;
-    drag.current = null;
-    gestureMoved.current = d?.moved ?? false;
-    if (d && !d.moved && onBackground.current) {
+  const finishPointer = (e: React.PointerEvent, cancelled: boolean) => {
+    if (!pointers.current.delete(e.pointerId)) return;
+    const g = gesture.current;
+    if (pointers.current.size > 0) {
+      // 双指抬起一根 → 用剩下的手指重新锚定，继续平移不跳变
+      anchorGesture({ moved: g?.moved ?? false, pinched: g?.pinched ?? false, slop: g?.slop ?? 3 });
+      return;
+    }
+    gesture.current = null;
+    const acted = (g?.moved ?? false) || (g?.pinched ?? false) || cancelled;
+    gestureMoved.current = acted;
+    if (!cancelled && g && !acted && onBackground.current) {
       if (tour) exitTour();
       else if (active) exitCity();
     }
-    if (d && d.moved) setArrived(null);
+    if (g?.moved) setArrived(null);
   };
+  const onPointerUp = (e: React.PointerEvent) => finishPointer(e, false);
+  const onPointerCancel = (e: React.PointerEvent) => finishPointer(e, true);
 
   const enterCity = (id: string) => {
     if (gestureMoved.current) return;
     // 进城缩放随产品数量自适应：产品多→稍微缩远，保证整圈落在屏幕内、不超出
     const m = getPlayers(id).length;
     const rr = Math.max(135, m * 10);
-    const avail = Math.min(size.w || 1200, (size.h || 800) - CARD_RESERVE);
+    const avail = Math.min(size.w || 1200, (size.h || 800) - cardReserve);
     const k = clamp(avail / (2.2 * rr), 0.5, K_FOCUS);
     setSmooth(true);
     setTour(null);
@@ -481,7 +591,7 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
   };
   const zoomBy = (f: number) => {
     setSmooth(true);
-    setView((v) => ({ ...v, k: clamp(v.k * f, KMIN, KMAX) }));
+    setView((v) => ({ ...v, k: clamp(v.k * f, kMin, KMAX) }));
   };
 
   /** 在左侧抽屉里打开公司详情（不跳页）。 */
@@ -539,15 +649,15 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
   return (
     <div
       ref={vpRef}
-      className={`atlas${active || tour ? " entered" : ""}`}
+      className={`atlas${active || tour ? " entered" : ""}${tour ? " touring" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={onPointerCancel}
     >
       <div
         className={`atlas-world${smooth ? " smooth" : ""} ${
-          active || view.k >= 0.26 ? "detail" : "overview"
+          active || view.k >= detailK ? "detail" : "overview"
         }`}
         style={{ transform: `translate(${tx}px, ${ty}px) scale(${view.k})` }}
       >
@@ -633,7 +743,7 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
         </svg>
 
         {/* 城市：只在放大档(城市视图)渲染，缩小时只剩大陆——大幅减少 DOM，缩放不再卡 */}
-        {!tour && (active || view.k >= 0.26) && ids.map((id) => {
+        {!tour && (active || view.k >= detailK) && ids.map((id) => {
           const n = NODES[id];
           const p = pos[id];
           const Icon = CITY_ICON[id] ?? null;
@@ -646,7 +756,8 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
               className={`city${isActive ? " active" : ""}${dim ? " dim" : ""}${
                 arrived === id ? " arrived" : ""
               }`}
-              style={{ left: p.x, top: p.y }}
+              // 取整：超长浮点会被浏览器 CSSOM 截断精度，触发 SSR hydration 不一致警告
+              style={{ left: Math.round(p.x), top: Math.round(p.y) }}
               onClick={(e) => {
                 e.stopPropagation();
                 enterCity(id);
@@ -727,6 +838,10 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
             <span>下游 DOWNSTREAM（去使用它）▶</span>
           </div>
           <div className="vchain-flow">
+            {/* 手机竖屏：价值链改纵向堆叠，用方向标签替代左右箭头（桌面隐藏） */}
+            {tourData.upCols.length > 0 && (
+              <div className="vchain-dir up">▲ 上游 · 被它依赖</div>
+            )}
             {tourData.upCols.map((col, ci) => (
               <div key={`u${ci}`} className="vchain-col up">
                 <div className="vchain-col-head">{col.label}</div>
@@ -762,6 +877,9 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
                 </button>
               </div>
             </div>
+            {tourData.downCols.length > 0 && (
+              <div className="vchain-dir down">▼ 下游 · 在使用它</div>
+            )}
             {tourData.downCols.map((col, ci) => (
               <div key={`d${ci}`} className="vchain-col down">
                 <div className="vchain-col-head">{col.label}</div>
@@ -1047,7 +1165,11 @@ export default function Atlas({ focusLayer }: { focusLayer?: string }) {
       </div>
 
       {!active && !tour && (
-        <div className="atlas-hint">拖动平移 · 滚轮缩放 · 点城市进入 · 点产品看路线</div>
+        <div className="atlas-hint">
+          {narrow
+            ? "单指拖动 · 双指缩放 · 点城市进入"
+            : "拖动平移 · 滚轮/双指缩放 · 点城市进入 · 点产品看路线"}
+        </div>
       )}
     </div>
   );

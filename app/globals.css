@@ -2652,3 +2652,322 @@ body {
   .vchain { padding: 58px 12px 320px; }
   .vchain-ends { font-size: 11px; }
 }
+
+/* ================= 手机竖屏适配（谷歌地图式：地图全屏 + 底部抽屉） ================= */
+
+/* 价值链纵向方向标签：仅手机显示（桌面用左右箭头布局） */
+.vchain-dir {
+  display: none;
+}
+
+/* 手机浏览器地址栏收展时 100vh 会比可视区高——用动态视口单位兜底 */
+.atlas-page {
+  height: 100vh;
+  height: 100dvh;
+}
+
+@keyframes sheetUp {
+  from { transform: translateY(100%); opacity: 0.6; }
+  to { transform: none; opacity: 1; }
+}
+
+@media (max-width: 768px) {
+  .theme-toggle {
+    top: 8px;
+    right: 8px;
+    width: 34px;
+    height: 34px;
+  }
+
+  /* ---- 顶栏：第一行「返回 + 标题」，第二行板块胶囊横向滑动 ---- */
+  .atlas-top {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 6px 10px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 50px 6px 10px;
+  }
+  .atlas-top > .atlas-chip {
+    justify-self: start;
+  }
+  .atlas-title strong {
+    font-size: 14px;
+    letter-spacing: 0.5px;
+  }
+  .atlas-title span {
+    display: none;
+  }
+  .atlas-layers {
+    grid-column: 1 / -1;
+    margin-left: 0;
+    margin-right: -40px; /* 第二行延伸到屏幕右缘（主题按钮只占第一行） */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 40px 6px 0;
+    scrollbar-width: none;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
+  }
+  .atlas-layers::-webkit-scrollbar {
+    display: none;
+  }
+  .atlas-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  /* ---- 进城信息卡 / 路线卡 → 底部抽屉 ---- */
+  .atlas-card,
+  .atlas-card.tour {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    transform: none;
+    border-radius: 16px 16px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    max-height: min(42dvh, 400px);
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    padding: 8px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+    animation: sheetUp 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+  .atlas-card::before {
+    content: "";
+    display: block;
+    flex: 0 0 auto;
+    width: 42px;
+    height: 4px;
+    margin: 2px auto 10px;
+    border-radius: 999px;
+    background: rgba(var(--gold-rgb), 0.35);
+  }
+  /* 抽屉整体滚动，内部列表不再单独滚（避免双层滚动条打架） */
+  .atlas-card.tour .tour-list {
+    overflow-y: visible;
+    flex: 1 1 auto;
+  }
+
+  /* ---- 缩放按钮：略小、抬高；抽屉打开时收起（此时用双指缩放） ---- */
+  .atlas-controls {
+    right: 10px;
+    bottom: calc(90px + env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+  }
+  .atlas-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 18px;
+  }
+  .atlas.entered .atlas-controls {
+    display: none;
+  }
+
+  .atlas-hint {
+    display: block;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  /* 价值链全屏时收起地图顶栏——价值链有自己的返回栏，避免两个「返回」叠在一起 */
+  .atlas.touring .atlas-top {
+    display: none;
+  }
+
+  /* ---- 公司 / 项目详情：左侧抽屉 → 底部抽屉 ---- */
+  .atlas-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 86dvh;
+    border-right: 0;
+    border-top: 1px solid rgba(var(--gold-rgb), 0.25);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -10px 34px rgba(var(--shadow-rgb), 0.55);
+    animation: sheetUp 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+  .atlas-panel-bar {
+    position: relative;
+    padding: 18px 14px 8px;
+  }
+  .atlas-panel-bar::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 42px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(var(--gold-rgb), 0.35);
+  }
+  .atlas-panel-body {
+    touch-action: pan-y;
+    padding-bottom: calc(30px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* ---- AI 快讯：右侧抽屉 → 底部抽屉 ---- */
+  .atlas-news {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: min(72dvh, 620px);
+    border-left: 0;
+    border-top: 1px solid rgba(var(--gold-rgb), 0.25);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -10px 34px rgba(var(--shadow-rgb), 0.55);
+    animation: sheetUp 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+  .atlas-news-body {
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  /* 打开时把「收起」按钮挪到抽屉正上方 */
+  .atlas-news-tab.open {
+    writing-mode: horizontal-tb;
+    top: auto;
+    transform: none;
+    right: 10px;
+    bottom: calc(min(72dvh, 620px) + 10px);
+    padding: 7px 12px;
+    border: 1px solid rgba(var(--gold-rgb), 0.3);
+    border-radius: 10px;
+  }
+
+  /* ---- 价值链：横向卷轴 → 纵向堆叠（上游在上 · 当前居中 · 下游在下） ---- */
+  .vchain {
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  .vchain-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: rgba(var(--surface-rgb), 0.95);
+    backdrop-filter: blur(5px);
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 8px;
+    border-bottom: 1px solid rgba(var(--gold-rgb), 0.15);
+  }
+  .vchain-count {
+    flex-basis: 100%;
+    margin-left: 0;
+    font-size: 11px;
+  }
+  .vchain-ends {
+    display: none;
+  }
+  .vchain-dir {
+    display: block;
+    margin: 4px 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: var(--ink-dim);
+  }
+  .vchain-flow {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    max-height: none;
+    overflow: visible;
+    padding: 12px 14px 10px;
+  }
+  .vchain-flow > .vchain-col:not(:last-child) {
+    margin-right: 0;
+    margin-bottom: 30px;
+  }
+  .vchain-flow > .vchain-col:not(:last-child)::after {
+    content: "↓";
+    right: auto;
+    top: auto;
+    left: 50%;
+    bottom: -26px;
+    transform: translateX(-50%);
+  }
+  /* 紧跟方向标签的列不再画箭头（避免「↓ + ▼下游」重复） */
+  .vchain-flow > .vchain-col:has(+ .vchain-dir)::after {
+    content: none;
+  }
+  .vchain-col {
+    max-width: none;
+    width: 100%;
+  }
+  .vchain-card {
+    width: 100%;
+    max-height: none;
+    overflow-y: visible;
+  }
+  .vo-note,
+  .vo-desc,
+  .vo-ctx {
+    max-width: none;
+  }
+  .vchain-side {
+    position: static;
+    padding: 10px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+  .vchain-side-rows {
+    max-height: none;
+    overflow-y: visible;
+  }
+  .vchain-side-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .vchain-side-row .region-tag {
+    align-self: flex-start;
+    margin-top: 0;
+  }
+
+  /* ---- 首页产业链全景：定宽网格改为随屏宽流式 ---- */
+  .page {
+    padding: 28px 14px 44px;
+  }
+  .diagram {
+    --col-gap: 8px;
+    --col: calc((100vw - 28px - 4 * var(--col-gap, 8px)) / 5);
+  }
+  .icon-grid {
+    gap: 16px var(--col-gap, 8px);
+  }
+  .icon-cell svg {
+    width: 44px;
+    height: 44px;
+  }
+  .icon-cell .label {
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+  .pill {
+    font-size: 9.5px;
+    letter-spacing: 0.05em;
+  }
+  .factories-title {
+    font-size: 16px;
+    letter-spacing: 0.2em;
+  }
+
+  /* ---- 公司整页 ---- */
+  .company-page {
+    padding: 24px 14px 60px;
+  }
+  .fin-table {
+    display: block;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+}
